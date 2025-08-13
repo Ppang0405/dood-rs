@@ -14,3 +14,8 @@ log = "0.4"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 bytes = "1"
+
+[dev-dependencies]
+tempfile = "3.8"
+assert_cmd = "2.0"
+predicates = "3.0"
