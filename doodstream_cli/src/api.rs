@@ -1,4 +1,4 @@
-use reqwest::{Client, multipart, Error as ReqwestError, StatusCode, Url};
+use reqwest::{Client, multipart, Error as ReqwestError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -6,8 +6,19 @@ use tokio::io::{AsyncRead, ReadBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio_util::io::ReaderStream;
-use tokio_util::bytes::Bytes;
-use futures_util::stream::StreamExt;
+use std::error::Error;
+use std::fmt;
+
+#[derive(Debug)]
+struct DoodError(String);
+
+impl fmt::Display for DoodError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Error for DoodError {}
 
 const BASE_URL: &str = "https://doodapi.com/api/";
 
@@ -101,25 +112,40 @@ impl DoodstreamAPI {
         self._make_request(reqwest::Method::GET, "upload/server", None).await
     }
 
+    // Helper function to create a DoodError
+    fn create_error<E: std::fmt::Display>(err: E) -> DoodError {
+        DoodError(err.to_string())
+    }
+
     pub async fn upload_file(
         &self,
         file_path: &Path,
         fld_id: Option<&str>,
         progress_callback: Option<Box<dyn Fn(u64, u64) + Send + Sync>>,
-    ) -> Result<serde_json::Value, ReqwestError> {
-        let server_response = self.upload_server().await?;
+    ) -> Result<serde_json::Value, Box<dyn Error>> {
+        let server_response = match self.upload_server().await {
+            Ok(resp) => resp,
+            Err(e) => return Err(Box::new(Self::create_error(e))),
+        };
+        
         if server_response.status != 200 || server_response.result.is_none() {
-            return Err(ReqwestError::builder().status(StatusCode::INTERNAL_SERVER_ERROR).build());
+            return Err(Box::new(Self::create_error(
+                format!("Failed to get upload server: {}", server_response.msg)
+            )));
         }
 
         let upload_url = server_response.result.unwrap();
         let file_name = file_path.file_name()
             .and_then(|name| name.to_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| ReqwestError::builder().url(Url::parse(&upload_url).unwrap_or_default()).build())?;
+            .ok_or_else(|| Box::new(Self::create_error("Invalid file name")))?;
 
-        let file = tokio::fs::File::open(file_path).await.map_err(|e: std::io::Error| ReqwestError::from(e))?;
-        let file_size = file.metadata().await.map_err(|e: std::io::Error| ReqwestError::from(e))?.len();
+        // Handle I/O errors
+        let file = tokio::fs::File::open(file_path).await
+            .map_err(|e| Box::new(Self::create_error(format!("Failed to open file: {}", e))))?;
+        
+        let file_size = file.metadata().await
+            .map_err(|e| Box::new(Self::create_error(format!("Failed to get file metadata: {}", e))))?.len();
 
         let file_stream = if let Some(callback) = progress_callback {
             let reader = ProgressReader {
@@ -128,15 +154,21 @@ impl DoodstreamAPI {
                 bytes_read: 0,
                 total_bytes: file_size,
             };
-            reqwest::Body::wrap_stream(ReaderStream::new(reader).map(|r: Result<Bytes, std::io::Error>| r.map_err(|e: std::io::Error| ReqwestError::from(e))))
+            let stream = ReaderStream::new(reader);
+            reqwest::Body::wrap_stream(stream)
         } else {
-            reqwest::Body::wrap_stream(ReaderStream::new(file).map(|r: Result<Bytes, std::io::Error>| r.map_err(|e: std::io::Error| ReqwestError::from(e))))
+            let stream = ReaderStream::new(file);
+            reqwest::Body::wrap_stream(stream)
         };
 
-        let mut form = multipart::Form::new()
+        let form_result = multipart::Form::new()
             .text("api_key", self.api_key.clone())
-            .part("file", multipart::Part::stream(file_stream).file_name(file_name).mime_str("application/octet-stream")?);
+            .part("file", multipart::Part::stream(file_stream)
+                .file_name(file_name)
+                .mime_str("application/octet-stream")
+                .map_err(|e| Box::new(Self::create_error(e)))?);
 
+        let mut form = form_result;
         if let Some(id) = fld_id {
             form = form.text("fld_id", id.to_string());
         }
@@ -144,8 +176,14 @@ impl DoodstreamAPI {
         let client = &self.client;
         let request = client.post(&upload_url).multipart(form);
 
-        let response = request.send().await?;
-        response.error_for_status()?.json::<serde_json::Value>().await
+        let response = request.send().await
+            .map_err(|e| Box::new(Self::create_error(e)))?;
+        
+        let status_response = response.error_for_status()
+            .map_err(|e| Box::new(Self::create_error(e)))?;
+            
+        Ok(status_response.json::<serde_json::Value>().await
+            .map_err(|e| Box::new(Self::create_error(e)))?) 
     }
 
     pub async fn clone_file(&self, file_code: &str, fld_id: Option<&str>) -> Result<serde_json::Value, ReqwestError> {

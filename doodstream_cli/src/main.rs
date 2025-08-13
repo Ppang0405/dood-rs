@@ -37,7 +37,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Upload { file_path, folder_id } => {
             if !file_path.exists() {
                 error!("Error: File not found: {:?}", file_path);
-                return Err(From::from(format!("File not found: {:?}", file_path)));
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("File not found: {:?}", file_path)
+                )) as Box<dyn std::error::Error>);
             }
             info!("Uploading file: {:?}", file_path);
             match api.upload_file(
@@ -56,7 +59,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 Err(e) => {
                     error!("Upload failed: {}", e);
-                    return Err(From::from(format!("Upload failed: {}", e)));
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("Upload failed: {}", e)
+                    )) as Box<dyn std::error::Error>);
                 }
             }
         }
