@@ -5236,11 +5236,25 @@ Let's try building the project:
 
 ---
 
-
+```bash
+cargo build --release
+```
 
 ---
 
+Let's create a todo list to track our progress:
 
+---
+
+## Todo List
+
+- [x] Set up project structure and Cargo.toml dependencies
+- [x] Implement DoodstreamAPI struct and core functionality
+- [x] Create custom ProgressReader for upload progress tracking
+- [x] Implement upload_file method with proper error handling
+- [x] Implement CLI interface using clap
+- [x] Fix error handling and type conversion issues
+- [ ] Test the CLI tool with actual files
 
 ---
 
